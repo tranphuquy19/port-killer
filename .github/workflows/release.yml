@@ -1,0 +1,145 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v0.1.0). The tag must already exist.'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.os }}-${{ matrix.arch }}${{ matrix.goarm && '-v' }}${{ matrix.goarm }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux,   arch: amd64 }
+          - { os: linux,   arch: arm64 }
+          - { os: linux,   arch: arm,    goarm: '7' }
+          - { os: darwin,  arch: amd64 }
+          - { os: darwin,  arch: arm64 }
+          - { os: windows, arch: amd64 }
+          - { os: windows, arch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: derive names
+        id: vars
+        run: |
+          variant=""
+          [ -n "${{ matrix.goarm }}" ] && variant="-v${{ matrix.goarm }}"
+          stem="port-killer-${{ matrix.os }}-${{ matrix.arch }}${variant}"
+          ext=""
+          [ "${{ matrix.os }}" = "windows" ] && ext=".exe"
+          tag="${{ inputs.tag || github.ref_name }}"
+          {
+            echo "stem=$stem"
+            echo "ext=$ext"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: build
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          GOARM: ${{ matrix.goarm }}
+          CGO_ENABLED: '0'
+          VERSION: ${{ steps.vars.outputs.tag }}
+        run: |
+          mkdir -p "staging/${{ steps.vars.outputs.stem }}"
+          go build -trimpath \
+            -ldflags="-s -w -X main.version=${VERSION}" \
+            -o "staging/${{ steps.vars.outputs.stem }}/port-killer${{ steps.vars.outputs.ext }}" .
+          cp README.md LICENSE "staging/${{ steps.vars.outputs.stem }}/"
+
+      - name: package
+        id: pkg
+        run: |
+          cd staging
+          if [ "${{ matrix.os }}" = "windows" ]; then
+            asset="${{ steps.vars.outputs.stem }}.zip"
+            zip -qr "../$asset" "${{ steps.vars.outputs.stem }}"
+          else
+            asset="${{ steps.vars.outputs.stem }}.tar.gz"
+            tar -czf "../$asset" "${{ steps.vars.outputs.stem }}"
+          fi
+          cd ..
+          sha256sum "$asset" | tee "$asset.sha256"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.vars.outputs.stem }}
+          path: |
+            ${{ steps.pkg.outputs.asset }}
+            ${{ steps.pkg.outputs.asset }}.sha256
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: combined SHA256SUMS.txt
+        run: |
+          cd artifacts
+          ls -la
+          # one file with all checksums for easy `sha256sum -c`
+          : > SHA256SUMS.txt
+          for f in *.sha256; do
+            cat "$f" >> SHA256SUMS.txt
+          done
+          rm -f *.sha256
+          cat SHA256SUMS.txt
+
+      - name: create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: port-killer ${{ inputs.tag || github.ref_name }}
+          files: artifacts/*
+          generate_release_notes: true
+          body: |
+            **port-killer ${{ inputs.tag || github.ref_name }}** — single static
+            binary, no runtime deps.
+
+            ## Downloads
+
+            | Platform | Asset |
+            |---|---|
+            | Linux x86_64 | `port-killer-linux-amd64.tar.gz` |
+            | Linux arm64 | `port-killer-linux-arm64.tar.gz` |
+            | Linux armv7 | `port-killer-linux-arm-v7.tar.gz` |
+            | macOS Intel | `port-killer-darwin-amd64.tar.gz` |
+            | macOS Apple Silicon | `port-killer-darwin-arm64.tar.gz` |
+            | Windows x86_64 | `port-killer-windows-amd64.zip` |
+            | Windows arm64 | `port-killer-windows-arm64.zip` |
+
+            Verify integrity: `sha256sum -c SHA256SUMS.txt`.
+
+            See the [README](README.md) for usage.

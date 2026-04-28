@@ -1,0 +1,14 @@
+# build outputs
+/bin/
+/dist/
+
+# editor / OS junk
+.vscode/
+.idea/
+.DS_Store
+*.swp
+*~
+
+# logs / scratch
+*.log
+/tmp/

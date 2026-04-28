@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: vet + smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt check
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "::error::gofmt issues:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: build
+        run: |
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/port-killer .
+          /tmp/port-killer -version
+
+      - name: smoke test (web + lookup + kill)
+        run: |
+          /tmp/port-killer --bind 127.0.0.1:17777 -open=false &
+          PK=$!
+          sleep 1
+
+          curl -fsS http://127.0.0.1:17777/api/health
+
+          # spawn a victim, look it up, kill it via the API
+          python3 - <<'EOF' &
+          import socket, time
+          s = socket.socket(); s.bind(('127.0.0.1', 18888)); s.listen()
+          time.sleep(30)
+          EOF
+          VICTIM=$!
+          sleep 0.5
+
+          curl -fsS "http://127.0.0.1:17777/api/lookup?port=18888" | tee /tmp/lookup.json
+          grep -q '"port":18888' /tmp/lookup.json
+
+          curl -fsS -X POST -H 'content-type: application/json' \
+            -d "{\"pid\":$VICTIM,\"force\":true}" \
+            http://127.0.0.1:17777/api/kill
+
+          sleep 0.3
+          kill -0 $VICTIM 2>/dev/null && (echo "victim survived"; exit 1) || echo "victim killed"
+          kill $PK || true
+
+  cross-build:
+    name: build ${{ matrix.os }}/${{ matrix.arch }}${{ matrix.goarm && '/v' }}${{ matrix.goarm }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux,   arch: amd64 }
+          - { os: linux,   arch: arm64 }
+          - { os: linux,   arch: arm,    goarm: '7' }
+          - { os: darwin,  arch: amd64 }
+          - { os: darwin,  arch: arm64 }
+          - { os: windows, arch: amd64 }
+          - { os: windows, arch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: build
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          GOARM: ${{ matrix.goarm }}
+          CGO_ENABLED: '0'
+        run: |
+          ext=""
+          [ "$GOOS" = "windows" ] && ext=".exe"
+          go build -trimpath -ldflags="-s -w" -o "port-killer${ext}" .
+          file "port-killer${ext}" || true
+          ls -la "port-killer${ext}"

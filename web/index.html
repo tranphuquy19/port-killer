@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>port-killer</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='28' fill='%236ea8ff'/><text x='50%25' y='58%25' text-anchor='middle' fill='white' font-size='34' font-family='ui-sans-serif,system-ui' font-weight='800'>k</text></svg>">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">k</div>
+      <div>
+        <div class="title">port-killer</div>
+        <div class="subtitle">find what's holding your port hostage</div>
+      </div>
+    </div>
+    <div class="topbar-meta">
+      <span id="pulse" class="pulse" title="connected"></span>
+      <span id="last-update" class="muted">—</span>
+    </div>
+  </header>
+
+  <section class="dashboard" aria-label="overview">
+    <div class="stat" data-stat="sockets">
+      <div class="stat-label">Sockets</div>
+      <div class="stat-value" id="stat-sockets">0</div>
+      <div class="stat-meta" id="stat-sockets-meta">tcp · udp</div>
+    </div>
+    <div class="stat" data-stat="listen">
+      <div class="stat-label">Listening</div>
+      <div class="stat-value accent" id="stat-listen">0</div>
+      <div class="stat-meta">bound &amp; waiting</div>
+    </div>
+    <div class="stat" data-stat="established">
+      <div class="stat-label">Established</div>
+      <div class="stat-value ok" id="stat-established">0</div>
+      <div class="stat-meta">active connections</div>
+    </div>
+    <div class="stat" data-stat="yours">
+      <div class="stat-label">Yours</div>
+      <div class="stat-value warn" id="stat-yours">0</div>
+      <div class="stat-meta" id="stat-yours-meta">processes you can kill</div>
+    </div>
+  </section>
+
+  <section class="chips" aria-label="common dev ports">
+    <span class="chips-label">Quick ports:</span>
+    <button class="chip" data-port="3000">3000<span>node</span></button>
+    <button class="chip" data-port="5173">5173<span>vite</span></button>
+    <button class="chip" data-port="4200">4200<span>angular</span></button>
+    <button class="chip" data-port="8000">8000<span>django</span></button>
+    <button class="chip" data-port="8080">8080<span>http</span></button>
+    <button class="chip" data-port="9000">9000<span>php-fpm</span></button>
+    <button class="chip" data-port="5432">5432<span>postgres</span></button>
+    <button class="chip" data-port="3306">3306<span>mysql</span></button>
+    <button class="chip" data-port="6379">6379<span>redis</span></button>
+    <button class="chip" data-port="27017">27017<span>mongo</span></button>
+    <button class="chip" data-port="9200">9200<span>elastic</span></button>
+    <button class="chip clear" data-port="">all<span>clear</span></button>
+  </section>
+
+  <section class="toolbar">
+    <form id="search-form" autocomplete="off">
+      <input
+        id="port"
+        type="number"
+        min="0"
+        max="65535"
+        placeholder="port (e.g. 3000)"
+        inputmode="numeric"
+      >
+      <input
+        id="filter"
+        type="text"
+        placeholder="filter by command, cwd, or pid…"
+        autocomplete="off"
+      >
+      <button type="submit" id="btn-search">Find</button>
+      <div class="seg" role="group" aria-label="view mode">
+        <button type="button" class="seg-btn active" data-view="flat">Flat</button>
+        <button type="button" class="seg-btn" data-view="grouped">Grouped</button>
+      </div>
+      <label class="auto">
+        <input type="checkbox" id="auto-refresh">
+        auto 3s
+      </label>
+    </form>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+  </section>
+
+  <main class="results-wrap">
+    <div id="results-flat" class="results-flat">
+      <table id="results">
+        <thead>
+          <tr>
+            <th></th>
+            <th>PID</th>
+            <th>Process</th>
+            <th>Port</th>
+            <th>Proto</th>
+            <th>State</th>
+            <th>Address</th>
+            <th>User</th>
+            <th>Age</th>
+            <th>CWD</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <div id="empty" class="empty hidden">No matching processes.</div>
+    </div>
+
+    <div id="results-grouped" class="results-grouped hidden"></div>
+
+    <aside class="activity" id="activity">
+      <div class="activity-head">
+        <span>Activity</span>
+        <button id="clear-activity" class="ghost" title="clear">clear</button>
+      </div>
+      <ul id="activity-list"><li class="muted">no activity yet</li></ul>
+    </aside>
+  </main>
+
+  <template id="row-template">
+    <tr>
+      <td class="badge-cell"><span class="techbadge"></span></td>
+      <td class="pid mono"></td>
+      <td class="cmd"></td>
+      <td class="port mono"></td>
+      <td class="proto"></td>
+      <td class="state"><span class="state-pill"></span></td>
+      <td class="addr mono"></td>
+      <td class="user"></td>
+      <td class="age" title=""></td>
+      <td class="cwd mono" title=""></td>
+      <td class="actions">
+        <button class="kill" type="button" title="Send SIGTERM">Kill</button>
+        <button class="kill force" type="button" title="Send SIGKILL">Force</button>
+      </td>
+    </tr>
+  </template>
+
+  <template id="group-template">
+    <article class="group-card">
+      <header>
+        <span class="techbadge"></span>
+        <span class="g-cmd"></span>
+        <span class="g-pid mono"></span>
+        <span class="g-user muted"></span>
+        <span class="g-age muted"></span>
+        <div class="group-actions">
+          <button class="kill" type="button">Kill</button>
+          <button class="kill force" type="button">Force</button>
+        </div>
+      </header>
+      <div class="g-cwd mono muted"></div>
+      <ul class="g-ports"></ul>
+    </article>
+  </template>
+
+  <script src="app.js"></script>
+</body>
+</html>
